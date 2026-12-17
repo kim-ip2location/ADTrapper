@@ -52,6 +52,9 @@ cp env.example .env
 
 # (Optional) Generate a secure password for production
 # echo "POSTGRES_PASSWORD=$(openssl rand -base64 32)" >> .env
+
+# (Optional) IP enrichment from IP2Location.io for server-side analytics
+# echo "IP2LOCATION_IO_ENABLED=true" >> .env
 ```
 
 ### 2. Start the Services

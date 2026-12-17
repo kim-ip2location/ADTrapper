@@ -281,6 +281,14 @@ export class GeoIpService {
    * Fetch GeoIP data from external API
    */
   private async fetchFromApi(ip: string): Promise<GeoIpData | null> {
+    // IP2Location.io when enabled; null falls back to ip-api.com below
+    if (process.env.IP2LOCATION_IO_ENABLED === 'true') {
+      const ip2locationData = await this.fetchFromIp2LocationIo(ip)
+      if (ip2locationData) {
+        return ip2locationData
+      }
+    }
+
     try {
       // Using a free GeoIP API (ip-api.com)
       const response = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,regionName,city,isp,lat,lon,proxy,hosting,mobile,org`)
@@ -312,8 +320,7 @@ export class GeoIpService {
       }
 
       // Check for VPN providers
-      const vpnProviders = ['mullvad', 'protonvpn', 'expressvpn', 'nordvpn', 'pia', 'surfshark', 'ipvanish']
-      if (data.isp && vpnProviders.some(vpn => data.isp.toLowerCase().includes(vpn))) {
+      if (this.isVpnProviderName(data.isp)) {
         isVpn = true
         riskScore += 20
       }
@@ -345,6 +352,84 @@ export class GeoIpService {
     } catch (error) {
       console.warn(`Error fetching GeoIP data for ${ip}:`, error)
       return null
+    }
+  }
+
+  /**
+   * Check the ISP or network name against known VPN providers
+   */
+  private isVpnProviderName(name?: string): boolean {
+    const vpnProviders = ['mullvad', 'protonvpn', 'expressvpn', 'nordvpn', 'pia', 'surfshark', 'ipvanish']
+    return !!name && vpnProviders.some(vpn => name.toLowerCase().includes(vpn))
+  }
+
+  /**
+   * Fetch GeoIP data from IP2Location.io (https://www.ip2location.io), opt-in with
+   * IP2LOCATION_IO_ENABLED=true. It answers without a key (1,000 lookups a day); an optional
+   * IP2LOCATION_IO_API_KEY (a free key allows 50,000 a month) is sent as a Bearer token.
+   * Both are server-side variables, so lookups that run in the browser keep using ip-api.com.
+   * Null when the lookup fails, so the caller falls back to ip-api.com.
+   */
+  private async fetchFromIp2LocationIo(ip: string): Promise<GeoIpData | null> {
+    try {
+      const apiKey = process.env.IP2LOCATION_IO_API_KEY
+      const response = await fetch(`https://api.ip2location.io/?ip=${encodeURIComponent(ip)}`, {
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}
+      })
+      const data = await response.json()
+
+      if (!response.ok || data.error) {
+        console.warn(`IP2Location.io failed for IP ${ip}: ${data.error?.error_message || response.status}`)
+        return null
+      }
+
+      return this.parseIp2LocationIo(ip, data)
+    } catch (error) {
+      console.warn(`Error fetching IP2Location.io data for ${ip}:`, error)
+      return null
+    }
+  }
+
+  /**
+   * Map an IP2Location.io response to GeoIpData. On the free plan, is_proxy flags public
+   * proxies, web proxies and Tor exits, and is treated like the proxy flag above. When a plan
+   * returns the proxy object, it tells Tor, VPN and data center addresses apart.
+   */
+  private parseIp2LocationIo(ip: string, data: any): GeoIpData {
+    let riskScore = 0
+    let isTor = false
+    let isVpn = false
+
+    // isp is returned on paid plans; the AS name is returned on every plan
+    const isp: string | undefined = data.isp || data.as || undefined
+
+    if (data.proxy ? data.proxy.is_tor === true : data.is_proxy === true) {
+      isTor = true
+      riskScore += 30
+    }
+
+    if (data.proxy?.is_vpn === true || this.isVpnProviderName(isp)) {
+      isVpn = true
+      riskScore += 20
+    }
+
+    if (data.proxy?.is_data_center === true) {
+      riskScore += 15
+    }
+
+    return {
+      ip,
+      country: data.country_name,
+      region: data.region_name,
+      city: data.city_name,
+      isp,
+      latitude: data.latitude,
+      longitude: data.longitude,
+      isTor,
+      isVpn,
+      isMalicious: false,
+      riskScore: Math.max(0, Math.min(100, riskScore)),
+      lastUpdated: new Date()
     }
   }
 
